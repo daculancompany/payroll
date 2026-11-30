@@ -4453,8 +4453,13 @@ class Action
     {
         $id   = intval($_POST['id'] ?? 0);
         $role = (int) ($_SESSION['login_role'] ?? 0);
-        // Admin + HR only, as for leave: approvers in the chain reject, not delete.
-        if (!in_array($role, [1, 9], true)) {
+        // HR only. Approvers in the chain reject, not delete — and so does the
+        // Administrator, who may reject at any pending stage instead
+        // (decide_attendance_request), which keeps a record and tells the employee.
+        if ($role === 1) {
+            return ['result' => false, 'message' => 'The Administrator cannot delete requests. Reject it instead — a reason is required and the employee is notified.'];
+        }
+        if ($role !== 9) {
             return ['result' => false, 'message' => 'Not authorized'];
         }
         $stmt = $this->db->prepare("DELETE FROM attendance_requests WHERE id = ? AND status = 0");
@@ -12793,11 +12798,16 @@ class Action
     {
         $id   = (int) ($_POST['id'] ?? 0);
         $role = (int) ($_SESSION['login_role'] ?? 0);
-        // Deleting is HR (9) / Administrator (1) only. The approvers in the chain
-        // (Section Head 11, Supervisor 10, Dept Head 8) reject instead — the same
-        // list gates the Delete button in leaves.php ($can_delete_leave).
-        if (!in_array($role, [1, 9], true)) {
-            return ['result' => false, 'message' => 'Only HR and Administrators may delete leave requests.'];
+        // Deleting is HR (9) only. The approvers in the chain (Section Head 11,
+        // Supervisor 10, Dept Head 8) reject instead, and so does the
+        // Administrator, who may reject at any pending stage (decide_leave) —
+        // that keeps a record and tells the employee. The same rule gates the
+        // Delete button in leaves.php ($can_delete_leave).
+        if ($role === 1) {
+            return ['result' => false, 'message' => 'The Administrator cannot delete leave requests. Reject it instead — a reason is required and the employee is notified.'];
+        }
+        if ($role !== 9) {
+            return ['result' => false, 'message' => 'Only HR may delete leave requests.'];
         }
         $row = $this->db->query("SELECT * FROM leave_requests WHERE id = $id")->fetch_assoc();
         if (!$row) return ['result' => false, 'message' => 'Leave request not found.'];

@@ -7,11 +7,11 @@ $my_uid  = (int) ($_SESSION['login_id'] ?? 0);
 // decided per ROW below (leave_user_can_act at the row's current stage), not
 // per page: one person can hold different stages in different wards.
 // Administrator never approves, as on leave, but may REJECT a request that is
-// still open at any stage (leave_admin_can_reject, per row below); delete
-// stays with Admin + HR.
+// still open at any stage (leave_admin_can_reject, per row below). Delete is
+// HR only — the Administrator rejects instead, which keeps a record.
 $is_admin_view = ($my_role === 1);
 $in_chain      = in_array($my_role, [8, 9, 10, 11], true) && can_edit('attendance-requests');
-$can_delete    = in_array($my_role, [1, 9], true);
+$can_delete    = ($my_role === 9);
 // Cancelling an APPROVED request (rewinds its DTR / payroll effect) is the same
 // HR/Admin pair — admin_class::cancel_attendance_request enforces it server-side.
 $can_cancel    = in_array($my_role, [1, 9], true);

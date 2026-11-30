@@ -14672,6 +14672,7 @@ class Action
             $ceiling   = $end + 12 * 3600;      // the OT ceiling ingestion allows
 
             $own = $entries($rows[$i]['logs']);
+            $nextDate = date('Y-m-d', strtotime('+1 day', strtotime($date)));
 
             // ── PUSH: punches stranded past this day's shift + OT ceiling ──
             if (!$overnight) {
@@ -14679,6 +14680,34 @@ class Action
                 foreach ($own as $e) {
                     if ($e['t'] > $ceiling) $push[date('Y-m-d', $e['t'])][] = $e;
                     else                    $keep[] = $e;
+                }
+
+                // The NEXT day's time-in swallowed by this row — the day-shift twin
+                // of the overnight rule below. The ceiling alone cannot see it: a
+                // 7AM–7PM shift's 12h OT ceiling runs to 7AM the next day, exactly
+                // when the next morning shift begins, so a 6:57 AM arrival sits two
+                // minutes INSIDE it. It gets here when the roster was wrong at punch
+                // time (the day read as a night shift, so ingestion rightly took the
+                // morning punch as its clock-out) and was corrected afterwards: the
+                // row then showed ~12h of overtime nobody worked and the next day an
+                // arrival with no time-in, and no Recompute ever moved it back.
+                // Same tie-break as everywhere else — nearer the next day's rostered
+                // start than this row's own end — and only a rostered DUTY day may
+                // claim it. The early-arrival grace keeps a real late-night OT
+                // clock-out (2:30 AM before an 8 AM shift) on the day it belongs to.
+                if (count($keep) >= 2) {
+                    $last = $keep[count($keep) - 1];
+                    if (date('Y-m-d', $last['t']) === $nextDate) {
+                        $nsch = resolve_employee_schedule($this->db, $eid, $nextDate);
+                        if ($nsch !== null && isset($nsch['day_is_rest']) && (int) $nsch['day_is_rest'] === 0) {
+                            $nStart = strtotime($nextDate . ' ' . $nsch['start_time']);
+                            if ($last['t'] >= $nStart - dtr_early_grace_hours() * 3600
+                                && abs($last['t'] - $nStart) < abs($last['t'] - $end)) {
+                                array_pop($keep);
+                                $push[$nextDate][] = $last;
+                            }
+                        }
+                    }
                 }
                 if (!$push) continue;
 
@@ -14716,7 +14745,6 @@ class Action
             // day may claim it: a fallback shift is a guess, a rest day is no shift.
             // Runs before the PULL below so a row carrying both problems is repaired
             // in one pass, and the freshly opened day is re-derived with the rest.
-            $nextDate = date('Y-m-d', strtotime('+1 day', strtotime($date)));
             if (count($own) >= 2) {
                 $nsch = resolve_employee_schedule($this->db, $eid, $nextDate);
                 if ($nsch !== null && isset($nsch['day_is_rest']) && (int) $nsch['day_is_rest'] === 0) {

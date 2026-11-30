@@ -6,8 +6,9 @@ $my_uid  = (int) ($_SESSION['login_id'] ?? 0);
 // (Section/Unit Head → Supervisor → Department Head → HR). Who may act is
 // decided per ROW below (leave_user_can_act at the row's current stage), not
 // per page: one person can hold different stages in different wards.
-// Administrator is view-only on the chain, as on leave; delete stays with
-// Admin + HR.
+// Administrator never approves, as on leave, but may REJECT a request that is
+// still open at any stage (leave_admin_can_reject, per row below); delete
+// stays with Admin + HR.
 $is_admin_view = ($my_role === 1);
 $in_chain      = in_array($my_role, [8, 9, 10, 11], true) && can_edit('attendance-requests');
 $can_delete    = in_array($my_role, [1, 9], true);
@@ -210,6 +211,7 @@ $reasonLabels = [
                                             $cur_stage   = leave_current_stage($row);
                                             $can_act_now = $cur_stage && $in_chain
                                                 && leave_user_can_act($conn, $my_uid, $cur_stage, (int) $row['employee_id']);
+                                            $admin_reject = leave_admin_can_reject($my_role, $row);
                                             $awaiting_who = $cur_stage ? implode(' / ', leave_stage_approver_names($conn, $cur_stage, (int) $row['employee_id'])) : '';
                                             $att_timelines[$row['id']] = leave_timeline_html($row);
                                             $att_meta[$row['id']] = [
@@ -330,6 +332,9 @@ $reasonLabels = [
                                                     <button class="btn btn-sm btn-outline-secondary"
                                                         title="<?= $is_admin_view ? 'Review &amp; edit hours' : 'Review (view)' ?>"
                                                         onclick="reviewRequest(<?= $row['id'] ?>)"><i class="<?= $is_admin_view ? 'ri-edit-line' : 'ri-eye-line' ?>"></i></button>
+                                                    <?php if ($admin_reject): ?>
+                                                    <button class="btn btn-sm btn-danger" title="Reject (Administrator) — only the employee is notified" onclick="decideRequest(<?= $row['id'] ?>,2,true)"><i class="ri-close-line"></i></button>
+                                                    <?php endif; ?>
                                                 <?php endif; ?>
                                                     <button class="btn btn-sm btn-outline-secondary" title="Approval trail" onclick="openAttTimeline(<?= $row['id'] ?>)"><i class="ri-route-line"></i></button>
                                                 <?php if ($can_delete && $row['status'] == 0): ?>
@@ -546,7 +551,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
 // Quick reject straight from the row — approving always goes through the review
 // modal, which is the only path that shows the scans behind the figure.
-async function decideRequest(id, status) {
+// byAdmin: the Administrator's reject (only the employee is notified).
+async function decideRequest(id, status, byAdmin) {
     const dlg = status === 1
         ? await Swal.fire({
             title: 'Approve this request?',
@@ -556,7 +562,9 @@ async function decideRequest(id, status) {
         })
         : await Swal.fire({
             title: 'Reject this request?',
-            text: (ATT_META[id] && ATT_META[id].stage) ? 'Rejecting at the ' + ATT_META[id].stage + ' stage halts the chain.' : '',
+            text: byAdmin
+                ? 'Rejecting as the Administrator stops the request at whatever stage it is waiting. Only the employee is notified.'
+                : ((ATT_META[id] && ATT_META[id].stage) ? 'Rejecting at the ' + ATT_META[id].stage + ' stage halts the chain.' : ''),
             input: 'textarea', inputLabel: 'Reason for rejection',
             inputPlaceholder: 'e.g. No supporting logs / filed on the wrong date',
             inputAttributes: { maxlength: 255 },

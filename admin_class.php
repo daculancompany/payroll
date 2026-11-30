@@ -3862,6 +3862,8 @@ class Action
             'current_stage_label' => $current !== null ? $stages[$current]['label'] : null,
             'awaiting_names'      => $current !== null ? leave_stage_approver_names($this->db, $current, $emp_id) : [],
             'can_act'             => $can_act,
+            // Administrator: may reject (never approve) while it is still open.
+            'admin_can_reject'    => leave_admin_can_reject($role, $r),
             'stages'              => $stage_rows,
             'timeline'            => leave_timeline_html($r),
             'id'          => (int) $r['id'],
@@ -4112,20 +4114,36 @@ class Action
         if (!$req) return ['result' => false, 'message' => 'Request not found'];
 
         $stages = leave_stages();
+
+        // Administrator: not a stage in the chain and never approves, but may
+        // REJECT a request that is still open, at whatever stage it is waiting
+        // (leave_admin_can_reject). The stage comes from the row, never the
+        // client. Same rule as decide_leave.
+        $by_admin = ($role === 1);
+        if ($by_admin) {
+            if ($status !== 2) {
+                return ['result' => false, 'message' => 'The Administrator can reject a request but cannot approve it.'];
+            }
+            if (!leave_admin_can_reject($role, $req)) {
+                return ['result' => false, 'message' => 'This request has already been decided.'];
+            }
+            $stage = (string) leave_current_stage($req);
+        }
+
         // A caller that does not name the stage (older client) acts on the one
         // currently awaiting a decision.
         if ($stage === '') $stage = (string) leave_current_stage($req);
         if (!isset($stages[$stage])) return ['result' => false, 'message' => 'Invalid approval stage.'];
         $cfg = $stages[$stage];
 
-        // Same two gates as decide_leave: an approver role at all (Administrator
-        // is view-only on the chain), then THE approver for this employee's area
-        // at THIS stage — area_approver, not users.role, so a person holding
-        // different stages in different wards is judged per request.
-        if (!in_array($role, [8, 9, 10, 11], true) || !can_edit('attendance-requests', $role)) {
+        // Same two gates as decide_leave: an approver role at all, then THE
+        // approver for this employee's area at THIS stage — area_approver, not
+        // users.role, so a person holding different stages in different wards
+        // is judged per request. The Administrator's reject skips both.
+        if (!$by_admin && (!in_array($role, [8, 9, 10, 11], true) || !can_edit('attendance-requests', $role))) {
             return ['result' => false, 'message' => 'You are not allowed to act on the ' . $cfg['label'] . ' approval.'];
         }
-        if (!leave_user_can_act($this->db, $uid, $stage, (int) $req['employee_id'])) {
+        if (!$by_admin && !leave_user_can_act($this->db, $uid, $stage, (int) $req['employee_id'])) {
             return ['result' => false, 'message' => 'You are not the ' . $cfg['label'] . ' for this employee\'s area.'];
         }
         if (leave_current_stage($req) !== $stage) {
@@ -4193,7 +4211,11 @@ class Action
         $hr_stage = leave_stage_for_role(9);
         $next     = null;
 
-        if ($status === 2) {
+        if ($status === 2 && $by_admin) {
+            // Administrator's reject: the employee only — HR and the approvers
+            // are not told.
+            $this->notifyEmployee($emp, 'Request rejected', "Your $label$for was rejected by the Administrator." . ($remarks ? " Reason: $remarks" : ''), 'ri-close-circle-line', 'danger', $emp_link);
+        } elseif ($status === 2) {
             $this->notifyEmployee($emp, 'Request rejected', "Your $label$for was rejected by $stageLbl." . ($remarks ? " Reason: $remarks" : ''), 'ri-close-circle-line', 'danger', $emp_link);
             if ($hr_stage !== $stage) {
                 $this->notifyRole(9, ucfirst($label) . ' rejected', "$ename's $label$for was rejected by $stageLbl.", 'ri-close-circle-line', 'danger', $link);
@@ -4213,7 +4235,9 @@ class Action
         }
 
         $final = ($overall !== 0);
-        if ($status === 2) {
+        if ($status === 2 && $by_admin) {
+            $msg = 'Request rejected. Only the employee was notified.';
+        } elseif ($status === 2) {
             $msg = "Request rejected at the $stageLbl stage.";
         } elseif ($final) {
             $msg = 'Request fully approved.';
@@ -12649,6 +12673,21 @@ class Action
             if (!$chk) return ['result' => false, 'message' => 'This request belongs to another department.'];
         }
 
+        // Administrator: not a stage in the chain and never approves, but may
+        // REJECT a request that is still open, at whatever stage it is waiting
+        // (leave_admin_can_reject). The stage comes from the row, never the
+        // client, and the two approver gates below do not apply.
+        $by_admin = ($role === 1);
+        if ($by_admin) {
+            if ($status !== 2) {
+                return ['result' => false, 'message' => 'The Administrator can reject a leave request but cannot approve it.'];
+            }
+            if (!leave_admin_can_reject($role, $row)) {
+                return ['result' => false, 'message' => 'This leave request has already been decided.'];
+            }
+            $stage = (string) leave_current_stage($row);
+        }
+
         // Validate the stage against the configured workflow (LEAVE_APPROVAL_STAGES).
         $stages = leave_stages();
         if (!isset($stages[$stage])) return ['result' => false, 'message' => 'Invalid approval stage.'];
@@ -12673,10 +12712,10 @@ class Action
         //    leave_user_can_act reads area_approver directly instead of
         //    users.role, so it is correct regardless of how many stages one
         //    person holds.
-        if (!in_array($role, [8, 9, 10, 11], true)) {
+        if (!$by_admin && !in_array($role, [8, 9, 10, 11], true)) {
             return ['result' => false, 'message' => 'You are not allowed to act on the ' . $cfg['label'] . ' approval.'];
         }
-        if (!leave_user_can_act($this->db, (int) $uid, $stage, (int) $row['employee_id'])) {
+        if (!$by_admin && !leave_user_can_act($this->db, (int) $uid, $stage, (int) $row['employee_id'])) {
             return ['result' => false, 'message' => 'You are not the ' . $cfg['label'] . ' for this employee\'s area.'];
         }
 
@@ -12719,7 +12758,11 @@ class Action
         $stageLbl = $cfg['label'];
         $hr_stage = leave_stage_for_role(9);             // HR owns the leave records
 
-        if ($status === 2) {
+        if ($status === 2 && $by_admin) {
+            // Administrator's reject: the employee only — HR and the approvers
+            // are not told.
+            $this->notifyEmployee($emp, 'Leave rejected', "Your {$info['type']} was rejected by the Administrator." . ($remarks ? " Reason: $remarks" : ''), 'ri-close-circle-line', 'danger', $emp_link);
+        } elseif ($status === 2) {
             // Rejected — halts the chain. Tell the employee, and HR (unless HR did it).
             $this->notifyEmployee($emp, 'Leave rejected', "Your {$info['type']} was rejected by {$stageLbl}." . ($remarks ? " Reason: $remarks" : ''), 'ri-close-circle-line', 'danger', $emp_link);
             if ($hr_stage !== $stage) {
@@ -12739,6 +12782,9 @@ class Action
             }
         }
 
+        if ($by_admin) {
+            return ['result' => true, 'message' => 'Leave rejected. Only the employee was notified.'];
+        }
         $label = $status === 1 ? 'approved' : ($status === 2 ? 'rejected' : 'updated');
         return ['result' => true, 'message' => "{$stageLbl} stage $label."];
     }

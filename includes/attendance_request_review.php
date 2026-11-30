@@ -180,6 +180,8 @@ window.AttReqReview = (function () {
         // request too, which re-applies to the DTR so payroll follows. A
         // cancelled request is already reversed, so it stays read-only.
         var adminEdit = ARR_IS_ADMIN && Number(q.status) !== 3;
+        // Admin never approves, but may reject while the request is still open.
+        var adminReject = ARR_IS_ADMIN && !!q.admin_can_reject;
         var editable  = pending || adminEdit;
         $id('arr-chain').innerHTML = chainHtml(q);
 
@@ -232,14 +234,14 @@ window.AttReqReview = (function () {
                 ? '<i class="ri-edit-line me-1"></i>Admin edit — '
                   + (Number(q.status) === 1
                         ? 'this request is already approved, so a change here also corrects the DTR and what payroll pays.'
-                        : 'you may correct the figures; the decision itself stays with the approver.')
+                        : 'you may correct the figures or reject the request; approving stays with the approver.')
                   + ' The change is recorded on the approval trail.'
                 : (Number(q.status) === 0
                     ? '<i class="ri-lock-line me-1"></i>Not your turn — only the ' + esc(q.current_stage_label || 'current approver') + ' can edit or decide it now.'
                     : '<i class="ri-lock-line me-1"></i>Already ' + ({1: 'approved', 2: 'rejected', 3: 'cancelled'}[Number(q.status)] || 'decided') + ' — no longer editable.'));
         ['arr-reason', 'arr-notes', 'arr-in', 'arr-out', 'arr-hours'].forEach(function (f) { $id(f).disabled = !editable; });
         $id('arr-approve').classList.toggle('d-none', !pending);
-        $id('arr-reject').classList.toggle('d-none', !pending);
+        $id('arr-reject').classList.toggle('d-none', !(pending || adminReject));
         $id('arr-save').classList.toggle('d-none', !(adminEdit && !pending));
 
         var hint = $id('arr-limit');
@@ -405,7 +407,9 @@ window.AttReqReview = (function () {
             var btn = this;
             Swal.fire({
                 title: 'Reject this request?',
-                text: cur && cur.current_stage_label ? 'Rejecting at the ' + cur.current_stage_label + ' stage halts the chain.' : '',
+                text: ARR_IS_ADMIN
+                    ? 'Rejecting as the Administrator stops the request at whatever stage it is waiting. Only the employee is notified.'
+                    : (cur && cur.current_stage_label ? 'Rejecting at the ' + cur.current_stage_label + ' stage halts the chain.' : ''),
                 input: 'textarea', inputLabel: 'Reason for rejection',
                 inputPlaceholder: 'e.g. No supporting logs / filed on the wrong date',
                 inputAttributes: { maxlength: 255 },

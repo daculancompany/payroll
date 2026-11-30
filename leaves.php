@@ -21,7 +21,8 @@ $leave_stage_defs = leave_stages();
 // stage: it is not read anywhere below.
 $my_stage = leave_stage_for_role($my_role);
 // Administrator (role 1) does not take part in the approval chain: no approve,
-// no edit. Deleting is the one write it keeps — see $can_delete_leave below.
+// no edit. It may REJECT a request that is still open, at any stage
+// (leave_admin_can_reject, per row below), and delete/cancel like HR.
 $is_admin_view = ($my_role === 1);
 // Deleting a request is an HR/Admin call only (role 1 + role 9). Approvers in
 // the chain (Section Head / Supervisor / Dept Head) reject instead of delete.
@@ -238,6 +239,7 @@ function stageBadge($status, $by_name, $remarks, $at, $by_id = 0)
                                             // match their users.role.
                                             $can_act_now = $cur_stage && !$is_admin_view
                                                 && leave_user_can_act($conn, $my_uid, $cur_stage, (int) $row['employee_id']);
+                                            $admin_reject = leave_admin_can_reject($my_role, $row);
                                             if ($active_tab === 'mine' && !$can_act_now) continue;
                                             $leave_timelines[$row['id']] = leave_timeline_html($row);
                                             $leave_meta[$row['id']] = [
@@ -318,6 +320,8 @@ function stageBadge($status, $by_name, $remarks, $at, $by_id = 0)
                                                 <?php if ($can_act_now): ?>
                                                     <button class="btn btn-sm btn-success" data-bs-toggle="tooltip" data-bs-placement="top" title="<?= htmlspecialchars($leave_stage_defs[$cur_stage]['label']) ?> Approve" onclick="decideLeave(<?= $row['id'] ?>,'<?= $cur_stage ?>',1)"><i class="ri-check-double-line"></i></button>
                                                     <button class="btn btn-sm btn-danger" data-bs-toggle="tooltip" data-bs-placement="top" title="<?= htmlspecialchars($leave_stage_defs[$cur_stage]['label']) ?> Reject" onclick="decideLeave(<?= $row['id'] ?>,'<?= $cur_stage ?>',2)"><i class="ri-close-line"></i></button>
+                                                <?php elseif ($admin_reject): ?>
+                                                    <button class="btn btn-sm btn-danger" data-bs-toggle="tooltip" data-bs-placement="top" title="Reject (Administrator) — only the employee is notified" onclick="decideLeave(<?= $row['id'] ?>,'<?= $cur_stage ?>',2,true)"><i class="ri-close-line"></i></button>
                                                 <?php endif; ?>
                                                 <button class="btn btn-sm btn-outline-info" data-bs-toggle="tooltip" data-bs-placement="top" title="Approval timeline" onclick="openLeaveTimeline(<?= $row['id'] ?>)"><i class="ri-history-line"></i></button>
                                                 <?php if ($editable && !$is_admin_view): ?>
@@ -330,7 +334,7 @@ function stageBadge($status, $by_name, $remarks, $at, $by_id = 0)
                                                 <?php if ($show_cancel): ?>
                                                     <button class="btn btn-sm btn-outline-warning" data-bs-toggle="tooltip" data-bs-placement="top" title="Cancel approved leave — returns the days to the balance (HR / Admin only)" onclick="cancelLeave(<?= $row['id'] ?>)"><i class="ri-arrow-go-back-line"></i></button>
                                                 <?php endif; ?>
-                                                <?php if ($is_admin_view && !$show_delete && !$show_cancel): ?>
+                                                <?php if ($is_admin_view && !$admin_reject && !$show_delete && !$show_cancel): ?>
                                                     <span class="text-muted" style="font-size:11px;"><i class="ri-eye-line me-1"></i>View only</span>
                                                 <?php endif; ?>
                                             </td>
@@ -704,14 +708,16 @@ async function lvPost(action, params, busyTitle) {
     }
 }
 
-// stage = a key in LEAVE_APPROVAL_STAGES, status = 1 approve / 2 reject
-async function decideLeave(id, stage, status) {
-    const stageLabel = LEAVE_STAGE_LABELS[stage] || stage;
+// stage = a key in LEAVE_APPROVAL_STAGES, status = 1 approve / 2 reject.
+// byAdmin: the Administrator's reject — the server takes the stage from the
+// request itself, so the stage passed here is ignored.
+async function decideLeave(id, stage, status, byAdmin) {
+    const stageLabel = byAdmin ? 'Administrator' : (LEAVE_STAGE_LABELS[stage] || stage);
     let remarks = '';
     if (status === 2) {
         const r = await Swal.fire({
             title: stageLabel + ' Rejection',
-            text: leaveWho(id),
+            text: leaveWho(id) + (byAdmin ? ' — only the employee is notified.' : ''),
             input: 'textarea',
             inputLabel: 'Reason for rejection',
             inputPlaceholder: 'Enter the reason…',

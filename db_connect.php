@@ -3351,6 +3351,22 @@ if (!function_exists('leave_stages')) {
     }
 
     /**
+     * May the Administrator reject this request now? The Administrator is not a
+     * stage in the chain and never approves, but may stop a request that is
+     * still open — at whatever stage it is waiting, even after earlier stages
+     * approved it — when it has no proper reason. Shared by decide_leave,
+     * decide_attendance_request and the two request pages, so the button and
+     * the endpoint can never disagree. Works for leave_requests and
+     * attendance_requests rows alike.
+     */
+    function leave_admin_can_reject($role, $row): bool
+    {
+        return (int) $role === 1
+            && (int) ($row['status'] ?? -1) === 0
+            && leave_current_stage($row) !== null;
+    }
+
+    /**
      * SQL WHERE predicate (no leading AND) matching leave requests currently
      * awaiting action at the given stage: overall pending, every earlier stage
      * approved, and this stage not yet decided. Returns '0' for an unknown key.

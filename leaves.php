@@ -22,12 +22,13 @@ $leave_stage_defs = leave_stages();
 $my_stage = leave_stage_for_role($my_role);
 // Administrator (role 1) does not take part in the approval chain: no approve,
 // no edit. It may REJECT a request that is still open, at any stage
-// (leave_admin_can_reject, per row below), and delete/cancel like HR.
+// (leave_admin_can_reject, per row below), and cancel an approved one like
+// HR, but never delete — a reject keeps the record and tells the employee.
 $is_admin_view = ($my_role === 1);
-// Deleting a request is an HR/Admin call only (role 1 + role 9). Approvers in
-// the chain (Section Head / Supervisor / Dept Head) reject instead of delete.
-// admin_class::delete_leave_request enforces the same list server-side.
-$can_delete_leave = in_array($my_role, [1, 9], true);
+// Deleting a request is HR's call only (role 9). Approvers in the chain and
+// the Administrator reject instead of delete.
+// admin_class::delete_leave_request enforces the same rule server-side.
+$can_delete_leave = ($my_role === 9);
 // Cancelling an APPROVED leave (days go back to the balance) is the same
 // HR/Admin pair — admin_class::cancel_leave_request enforces it server-side.
 $can_cancel_leave = in_array($my_role, [1, 9], true);
@@ -329,7 +330,7 @@ function stageBadge($status, $by_name, $remarks, $at, $by_id = 0)
                                                         onclick='editLeave(<?= json_encode($row, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'><i class="ri-edit-line"></i></button>
                                                 <?php endif; ?>
                                                 <?php if ($show_delete): ?>
-                                                    <button class="btn btn-sm btn-outline-danger" data-bs-toggle="tooltip" data-bs-placement="top" title="Delete request (HR / Admin only)" onclick="deleteLeave(<?= $row['id'] ?>)"><i class="ri-delete-bin-line"></i></button>
+                                                    <button class="btn btn-sm btn-outline-danger" data-bs-toggle="tooltip" data-bs-placement="top" title="Delete request (HR only)" onclick="deleteLeave(<?= $row['id'] ?>)"><i class="ri-delete-bin-line"></i></button>
                                                 <?php endif; ?>
                                                 <?php if ($show_cancel): ?>
                                                     <button class="btn btn-sm btn-outline-warning" data-bs-toggle="tooltip" data-bs-placement="top" title="Cancel approved leave — returns the days to the balance (HR / Admin only)" onclick="cancelLeave(<?= $row['id'] ?>)"><i class="ri-arrow-go-back-line"></i></button>

@@ -1243,7 +1243,8 @@ $allow_has_to = (bool) $conn->query("SHOW COLUMNS FROM employee_allowances LIKE 
                                     $ins['ded'][]     = round($__ded, 2);
                                     $ins['basic'][]   = round($__e['subtotal'], 2);
                                     $ins['allow'][]   = round($__e['allowance'], 2);
-                                    $ins['otprem'][]  = round($__e['overtime'] + $__e['legal_amt'] + $__e['rest_amt'] + $__e['special_amt'] + $__e['nsd_amt'], 2);
+                                    $ins['otprem'][]  = round($__e['overtime'] + $__e['legal_amt'] + $__e['rest_amt'] + $__e['special_amt'] + $__e['nsd_amt']
+                                                                   + ($__e['unworked_amt'] ?? 0), 2);   // regular holiday not worked
                                     $ins['contrib'][]  = round($__contrib, 2);
                                     $ins['loans'][]    = round($__loans, 2);
                                     $ins['taxother'][] = round($__taxother, 2);

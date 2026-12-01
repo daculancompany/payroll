@@ -1312,6 +1312,7 @@ $refund_names = [];   // refund id => display name
                                             $t_late_min = 0; $t_late_amt = 0;
                                             $t_ut_min = 0; $t_ut_amt = 0;
                                             $t_xs_d = 0; $t_xs_amt = 0;
+                                            $t_uh_d = 0; $t_uh_amt = 0;
                                             $t_sss_fund = 0; $t_jei = 0; $t_jcc = 0; $t_tax = 0;
                                             $t_contrib = []; $t_refund = [];
 
@@ -1415,6 +1416,11 @@ $refund_names = [];   // refund id => display name
                                                 $excess_amount = $excess_days * (float) $row['per_day'];
                                                 $t_xs_d       += $excess_days;
                                                 $t_xs_amt     += $excess_amount;
+                                                // Regular holiday NOT worked — daily rows only, 100% of the day.
+                                                $unworked_days   = (float) ($row['unworked_holiday'] ?? 0);
+                                                $unworked_amount = $unworked_days * (float) $row['per_day'] * LEGAL_HOLIDAY_UNWORKED_RATE;
+                                                $t_uh_d         += $unworked_days;
+                                                $t_uh_amt       += $unworked_amount;
                                                 $t_sss_fund    += $sss_fund;
                                                 $t_jei         += $jei_advances;
                                                 $t_jcc         += $jcc_advances;
@@ -1870,6 +1876,7 @@ $refund_names = [];   // refund id => display name
                                                         'late_min' => (float)$row['late'], 'late_amt' => (float)$late_amount,
                                                         'ut_min' => (float)$row['under_time'], 'ut_amt' => (float)$undertime_amount,
                                                         'excess' => (float) ($row['excess_days'] ?? 0), 'excess_amt' => round((float) ($row['excess_days'] ?? 0) * (float) $row['per_day'], 2),
+                                                        'unworked' => (float) $unworked_days, 'unworked_amt' => round((float) $unworked_amount, 2), 'unworked_rate' => (float) LEGAL_HOLIDAY_UNWORKED_RATE,
                                                         'ot_hrs' => (float)$row['ot'], 'ot_rate' => (float)$row['ot_rate'], 'ot_amt' => (float)$overtime_amount,
                                                         'allow_days' => (float)$allowance_days, 'allow_rate' => (float)$allowance_amount, 'allow_amt' => (float)$total_allowance,
                                                         'allow_types' => $pcw_row_allow,
@@ -1994,7 +2001,7 @@ $refund_names = [];   // refund id => display name
                                                 <?php /* Holiday + rest-day duty. Days are auto-counted from the holiday
                                                         calendar during calculation (rest day from the roster); the inputs
                                                         stay editable so an admin can still override a day. */ ?>
-                                                <th colspan="6" class="text-center info-header">Holiday / Rest Day</th>
+                                                <th colspan="8" class="text-center info-header">Holiday / Rest Day</th>
                                                 <th rowspan="2" class="text-center success-header" title="Unpaid salary from a previous cutoff — taxable earning">Backpay</th>
                                                 <th rowspan="2" class="text-center success-header">GROSS SALARY</th>
                                                 <?php /* configured types + Other Deductions (one-off) + fixed columns (Tax) */ ?>
@@ -2038,6 +2045,8 @@ $refund_names = [];   // refund id => display name
 
                                                 <th class="text-center  info-header">Legal Hol. dys</th>
                                                 <th class="text-center  info-header">Legal Hol. Amount</th>
+                                                <th class="text-center  info-header" title="Regular holiday not worked — 100%">Reg. Hol. (unworked) dys</th>
+                                                <th class="text-center  info-header">Reg. Hol. (unworked) Amount</th>
                                                 <th class="text-center  info-header">Rest Day dys</th>
                                                 <th class="text-center  info-header">Rest Day Amount</th>
                                                 <th class="text-center  info-header">Spec. Hol. dys</th>
@@ -2129,6 +2138,7 @@ $refund_names = [];   // refund id => display name
                                             $t_late_min = 0; $t_late_amt = 0;
                                             $t_ut_min = 0; $t_ut_amt = 0;
                                             $t_xs_d = 0; $t_xs_amt = 0;
+                                            $t_uh_d = 0; $t_uh_amt = 0;
                                             $t_sss_fund = 0; $t_jei = 0; $t_jcc = 0; $t_tax = 0;
                                             $t_contrib = []; $t_refund = [];
 
@@ -2238,6 +2248,11 @@ $refund_names = [];   // refund id => display name
                                                 $excess_amount = $excess_days * (float) $row['per_day'];
                                                 $t_xs_d       += $excess_days;
                                                 $t_xs_amt     += $excess_amount;
+                                                // Regular holiday NOT worked — daily rows only, 100% of the day.
+                                                $unworked_days   = (float) ($row['unworked_holiday'] ?? 0);
+                                                $unworked_amount = $unworked_days * (float) $row['per_day'] * LEGAL_HOLIDAY_UNWORKED_RATE;
+                                                $t_uh_d         += $unworked_days;
+                                                $t_uh_amt       += $unworked_amount;
                                                 $t_sss_fund    += $sss_fund;
                                                 $t_jei         += $jei_advances;
                                                 $t_jcc         += $jcc_advances;
@@ -2493,6 +2508,21 @@ $refund_names = [];   // refund id => display name
                                                     <td class="text-right" style="min-width: 90px;">
                                                         <b data-computed="legal_amount"><?= number_format($legal_holiday_amount, 2) ?></b>
                                                     </td>
+                                                    <!-- Regular holiday NOT worked: paid at 100% to a daily-rate employee who
+                                                         was present (or on paid leave) on their working day before it. Counted
+                                                         by the calculation; overridable here like the other holiday days. -->
+                                                    <td style="min-width: 90px;" class="text-center">
+                                                        <?php if ($rowShowInputs && $rt_row === 'daily') { ?>
+                                                            <div class="input-group mb-3">
+                                                                <input type="text" value="<?= $unworked_days ?>" data-id="<?= $row['id'] ?>" data-type="unworked_holiday" class="form-control input-class"<?= $rowRO ?> placeholder="Days" aria-label="Unworked regular holiday days">
+                                                            </div>
+                                                        <?php } else { ?>
+                                                            <b><?= (float) $unworked_days ?></b>
+                                                        <?php } ?>
+                                                    </td>
+                                                    <td class="text-right" style="min-width: 90px;">
+                                                        <b data-computed="unworked_amount"><?= number_format($unworked_amount, 2) ?></b>
+                                                    </td>
                                                     <td style="min-width: 90px;" class="text-center">
                                                         <?php if ($rowShowInputs) { ?>
                                                             <div class="input-group mb-3">
@@ -2710,6 +2740,7 @@ $refund_names = [];   // refund id => display name
                                                         'late_min' => (float)$row['late'], 'late_amt' => (float)$late_amount,
                                                         'ut_min' => (float)$row['under_time'], 'ut_amt' => (float)$undertime_amount,
                                                         'excess' => (float) ($row['excess_days'] ?? 0), 'excess_amt' => round((float) ($row['excess_days'] ?? 0) * (float) $row['per_day'], 2),
+                                                        'unworked' => (float) $unworked_days, 'unworked_amt' => round((float) $unworked_amount, 2), 'unworked_rate' => (float) LEGAL_HOLIDAY_UNWORKED_RATE,
                                                         'ot_hrs' => (float)$row['ot'], 'ot_rate' => (float)$row['ot_rate'], 'ot_amt' => (float)$overtime_amount,
                                                         'allow_days' => (float)$allowance_days, 'allow_rate' => (float)$allowance_amount, 'allow_amt' => (float)$total_allowance,
                                                         'allow_types' => $pcw_row_allow,
@@ -2790,6 +2821,8 @@ $refund_names = [];   // refund id => display name
                                                 <th class="text-right"><?= number_format($t_xs_amt, 2) ?></th>
                                                 <th class="text-center"><?= (float) round($t_legal_d, 3) ?></th>
                                                 <th class="text-right"><?= number_format($t_legal_amt, 2) ?></th>
+                                                <th class="text-center"><?= (float) round($t_uh_d, 3) ?></th>
+                                                <th class="text-right"><?= number_format($t_uh_amt, 2) ?></th>
                                                 <th class="text-center"><?= number_format($t_sun_d, 0) ?></th>
                                                 <th class="text-right"><?= number_format($t_sun_amt, 2) ?></th>
                                                 <th class="text-center"><?= (float) round($t_spc_d, 3) ?></th>

@@ -1582,6 +1582,181 @@ class Action
         return $map;
     }
 
+    // How far back unworkedHolidayFor() looks for the working day before a holiday.
+    private const UNWORKED_HOLIDAY_LOOKBACK = 10;
+
+    /**
+     * Why each regular holiday was or was not paid as unworked, per employee,
+     * from the last calculate_payroll() run: [employee_id]['Y-m-d'] =>
+     * ['paid' => bool, 'why' => string, 'basis' => ?'Y-m-d']. Read by
+     * apply_unworked_holiday() to explain its report; nothing is stored.
+     */
+    private $unworkedHolidayLog = [];
+
+    /**
+     * Everything unworkedHolidayFor() needs for one payroll range, read once.
+     *
+     * The rule looks at the working day BEFORE a holiday, which for a holiday
+     * on the 1st or the 16th belongs to the previous cutoff — so attendance,
+     * leave and the roster are read from UNWORKED_HOLIDAY_LOOKBACK days before
+     * the period, not just inside it. The roster rows go into their own map
+     * for that reason: $this->dutyRestMap is per cutoff and isLeaveRestDay()
+     * reads "is this employee rostered" from it.
+     *
+     * 'legal' is empty when the period has no regular holiday, and then
+     * nothing else is read.
+     */
+    private function loadUnworkedHolidayContext($date_from, $date_to, $dtrWhere)
+    {
+        $from = date('Y-m-d', strtotime($date_from));
+        $to   = date('Y-m-d', strtotime($date_to));
+        $back = date('Y-m-d', strtotime('-' . self::UNWORKED_HOLIDAY_LOOKBACK . ' day', strtotime($from)));
+        $ctx  = ['from' => $from, 'to' => $to, 'legal' => [], 'holidays' => [],
+                 'present' => [], 'leave' => [], 'any_leave' => [], 'roster' => []];
+
+        $hq = $this->db->prepare(
+            "SELECT type, start_date, end_date FROM calendar_events
+             WHERE type IN (1, 3) AND start_date <= ? AND COALESCE(end_date, start_date) >= ?"
+        );
+        if (!$hq) return $ctx;
+        $hq->bind_param('ss', $to, $back);
+        $hq->execute();
+        $hres = $hq->get_result();
+        while ($h = $hres->fetch_assoc()) {
+            $hEnd = $h['end_date'] ?: $h['start_date'];
+            for ($d = strtotime($h['start_date']); $d <= strtotime($hEnd); $d = strtotime('+1 day', $d)) {
+                $hymd = date('Y-m-d', $d);
+                if ($hymd < $back || $hymd > $to) continue;
+                // A date carrying both kinds is the legal holiday, as in calculate_payroll().
+                if (!isset($ctx['holidays'][$hymd]) || (int) $h['type'] === 1) {
+                    $ctx['holidays'][$hymd] = (int) $h['type'];
+                }
+            }
+        }
+        foreach ($ctx['holidays'] as $hymd => $type) {
+            if ($type === 1 && $hymd >= $from && $hymd <= $to) $ctx['legal'][] = $hymd;
+        }
+        sort($ctx['legal']);
+        if (!$ctx['legal']) return $ctx;
+
+        // Presence: any attendance row payroll would read, at any site. An
+        // incomplete row still means the employee came in that day.
+        $pq = $this->db->prepare(
+            "SELECT DISTINCT DTR_details.employee_id, DATE(DTR_details.date_time) AS d
+             FROM DTR_details
+             INNER JOIN DTR ON DTR.id = DTR_details.ddtr_id
+             WHERE DATE(DTR_details.date_time) BETWEEN ? AND ? AND $dtrWhere"
+        );
+        if ($pq) {
+            $pq->bind_param('ss', $back, $to);
+            $pq->execute();
+            $pres = $pq->get_result();
+            while ($p = $pres->fetch_assoc()) $ctx['present'][(int) $p['employee_id']][$p['d']] = true;
+        }
+
+        // Approved PAID leave, by date. Not capped at the year's credits — for
+        // the dates inside the period calculate_payroll() passes the exact paid
+        // fractions instead, so this only decides dates before it.
+        $lq = $this->db->prepare(
+            "SELECT lr.employee_id, lr.dates, lr.date_from, lr.date_to, lr.is_half_day, lr.half_date
+             FROM leave_requests lr
+             INNER JOIN leave_types lt ON lt.id = lr.leave_type_id
+             WHERE lr.status = 1 AND lt.is_paid = 1 AND lr.date_from <= ? AND lr.date_to >= ?"
+        );
+        if ($lq) {
+            $lq->bind_param('ss', $to, $back);
+            $lq->execute();
+            $lres = $lq->get_result();
+            while ($lv = $lres->fetch_assoc()) {
+                $days = [];
+                if (!empty($lv['dates'])) {
+                    $decoded = json_decode($lv['dates'], true);
+                    if (is_array($decoded)) $days = $decoded;
+                }
+                if (!$days) {
+                    for ($d = strtotime($lv['date_from']); $d <= strtotime($lv['date_to']); $d = strtotime('+1 day', $d)) {
+                        $days[] = date('Y-m-d', $d);
+                    }
+                }
+                foreach ($days as $dy) {
+                    $ymd = date('Y-m-d', strtotime($dy));
+                    if ($ymd < $back || $ymd > $to) continue;
+                    $frac = ((int) $lv['is_half_day'] === 1 && !empty($lv['half_date'])
+                             && date('Y-m-d', strtotime($lv['half_date'])) === $ymd) ? 0.5 : 1.0;
+                    $eid = (int) $lv['employee_id'];
+                    if (!isset($ctx['leave'][$eid][$ymd]) || $ctx['leave'][$eid][$ymd] < $frac) {
+                        $ctx['leave'][$eid][$ymd] = $frac;
+                    }
+                }
+            }
+        }
+        // Any approved leave, paid or not — only to tell a rostered employee's
+        // unpainted leave date (a working day) from a day off.
+        $ctx['any_leave'] = $this->loadApprovedLeaveDates($back, $to);
+
+        $rq = $this->db->prepare(
+            "SELECT employee_id, work_date, is_rest_day FROM employee_day_schedule
+             WHERE status = 1 AND work_date BETWEEN ? AND ?"
+        );
+        if ($rq) {
+            $rq->bind_param('ss', $back, $to);
+            $rq->execute();
+            $rres = $rq->get_result();
+            while ($r = $rres->fetch_assoc()) {
+                $ctx['roster'][(int) $r['employee_id']][date('Y-m-d', strtotime($r['work_date']))] = (int) $r['is_rest_day'];
+            }
+        }
+        return $ctx;
+    }
+
+    /**
+     * Regular holidays in the period one employee is paid for WITHOUT having
+     * worked them — the DOLE rule, decided by unworked_holiday_days()
+     * (includes/unworked_holiday.php). Daily rate only; the caller checks that.
+     *
+     * $workedFrac and $paidLeaveDates are what calculate_payroll() already
+     * knows for the dates inside the period: the day credit per date (a holiday
+     * with credit is on the holiday-duty line and must not be paid again here)
+     * and the leave fractions it actually paid, after credits and days off.
+     *
+     * A day off is answered the way the rest of the run answers it: the
+     * published roster first, then — for a rostered employee — an unpainted
+     * leave date is a working day (isLeaveRestDay), and only then the weekday
+     * CSV.
+     */
+    private function unworkedHolidayFor($employee_id, array $ctx, $restPeriods, array $workedFrac, array $paidLeaveDates)
+    {
+        if (empty($ctx['legal'])) return ['days' => 0.0, 'dates' => []];
+        require_once __DIR__ . '/includes/unworked_holiday.php';
+        $eid = (int) $employee_id;
+
+        $worked = [];
+        foreach ($workedFrac as $ymd => $frac) {
+            if ((float) $frac > 0) $worked[$ymd] = true;
+        }
+        // Before the period: approved paid leave. Inside it: what was really paid.
+        $paidLeave = [];
+        foreach (($ctx['leave'][$eid] ?? []) as $ymd => $frac) {
+            if ($ymd < $ctx['from']) $paidLeave[$ymd] = $frac;
+        }
+        foreach ($paidLeaveDates as $ymd => $frac) $paidLeave[$ymd] = $frac;
+
+        $roster   = $ctx['roster'][$eid] ?? [];
+        $anyLeave = $ctx['any_leave'][$employee_id] ?? ($ctx['any_leave'][$eid] ?? []);
+        $isRest = function (string $ymd) use ($roster, $anyLeave, $restPeriods): bool {
+            if (isset($roster[$ymd])) return $roster[$ymd] === 1;
+            if ($roster && isset($anyLeave[$ymd])) return false;
+            $rd = $this->restDaysForDate($restPeriods, $ymd);
+            if ($rd === '') return false;
+            return in_array((int) date('w', strtotime($ymd)), array_map('intval', explode(',', $rd)), true);
+        };
+
+        return unworked_holiday_days(
+            $ctx['legal'], $worked, $ctx['present'][$eid] ?? [], $paidLeave,
+            $ctx['holidays'], $isRest, self::UNWORKED_HOLIDAY_LOOKBACK
+        );
+    }
+
     /**
      * The schedule period in effect on $ymd, from the same preloaded periods
      * restDaysForDate() reads (they carry ws.has_nsd / ws.nsd_rate as well).
@@ -6535,6 +6710,17 @@ class Action
                     }
                 }
 
+                // Unworked REGULAR holidays (daily rate): the rule looks at the
+                // working day before the holiday, so its attendance, leave and
+                // roster reach back before the period — see
+                // loadUnworkedHolidayContext(). Skipped on a database without the
+                // column (migrations/2026_12_unworked_holiday.sql).
+                $hasUnworkedCol = $this->columnExists('payroll_items', 'unworked_holiday');
+                $uhCtx = $hasUnworkedCol
+                    ? $this->loadUnworkedHolidayContext($date_from, $date_to, $dtrWhere)
+                    : ['legal' => []];
+                $this->unworkedHolidayLog = [];
+
                 // Approved OT and rest-day requests in the period — the ONLY
                 // overtime payroll pays, and only UP TO the hours approved.
                 // A rest-day filing names the whole day (7.5 on a 7.00 + 0.68
@@ -7251,6 +7437,9 @@ class Action
                     // days in the period — counted as paid-present (own payslip line, and NOT
                     // an absence). Computed for all rate types; used below.
                     $paid_leave = 0;
+                    // The same tally by date ('Y-m-d' => fraction paid) — what the
+                    // unworked-holiday rule reads as "on leave WITH pay".
+                    $paid_leave_dates = [];
                     // The UNPAID remainder of those same days: an LWOP type, or the part of
                     // a paid leave the year's credits no longer cover. Charged as an absence
                     // directly (below) instead of being left to the expected-minus-present
@@ -7270,7 +7459,9 @@ class Action
                                 // once — e.g. worked 0.52 + full-day leave 1.0 = 1.52 days.
                                 // Clamped here, never below zero, so it can only ever reduce.
                                 $worked = (float) ($data['worked_frac'][$ymd] ?? 0);
-                                $paid_leave += min((float) $leaveMap[$employee_id][$ymd], max(0, 1 - $worked));
+                                $paid_frac = min((float) $leaveMap[$employee_id][$ymd], max(0, 1 - $worked));
+                                $paid_leave += $paid_frac;
+                                if ($paid_frac > 0) $paid_leave_dates[$ymd] = $paid_frac;
                             }
                         }
                     }
@@ -7366,6 +7557,23 @@ class Action
                         $holiday_separate = 1;
                     }
 
+                    // Regular holiday NOT worked (daily rate): 100% of the day, on
+                    // its own line, when the employee was present or on leave with
+                    // pay on their working day before it. The holiday calendar
+                    // decides the dates and the day credits above decide "worked",
+                    // so a holiday already on the 200% line can never land here
+                    // too. Monthly and fixed staff get nothing extra — the day is
+                    // inside their salary.
+                    $unworked_holiday = 0.0;
+                    if ($rate_type === 'daily' && !empty($uhCtx['legal'])) {
+                        $uh = $this->unworkedHolidayFor(
+                            $employee_id, $uhCtx, $restMap[$employee_id] ?? [],
+                            $data['worked_frac'] ?? [], $paid_leave_dates
+                        );
+                        $unworked_holiday = (float) $uh['days'];
+                        $this->unworkedHolidayLog[(int) $employee_id] = $uh['dates'];
+                    }
+
                     $sql2 = "INSERT INTO payroll_items
                     (payroll_id, employee_id, salary, allowance_amount, contribute_amount,
                      deduction_amount, deductions, contributions, total_hours,
@@ -7423,6 +7631,21 @@ class Action
                         throw new Exception('Failed to insert data: ' . $e->getMessage());
                     } finally {
                         // $stmt2->close(); // Ensure the statement is closed to free resources
+                    }
+
+                    // Written after the insert rather than in it, so the INSERT
+                    // above keeps working on a database that does not have the
+                    // column yet ($uhCtx is empty there and this never runs).
+                    if ($unworked_holiday > 0) {
+                        $uhStmt = $this->db->prepare("UPDATE payroll_items SET unworked_holiday = ? WHERE id = ?");
+                        if (!$uhStmt) {
+                            throw new Exception('Failed to prepare statement: ' . $this->db->error);
+                        }
+                        $uhItemId = (int) $this->db->insert_id;
+                        $uhStmt->bind_param('di', $unworked_holiday, $uhItemId);
+                        if (!$uhStmt->execute()) {
+                            throw new Exception('Failed to store unworked holiday: ' . $uhStmt->error);
+                        }
                     }
 
                     $query_update = "UPDATE payroll SET status = ? WHERE id = ?";
@@ -11319,6 +11542,8 @@ class Action
                 'undertime_amount'     => $__e['under_amt'],
                 'excess_days'          => (float) ($row['excess_days'] ?? 0),
                 'excess_amount'        => $__e['excess_amt'],
+                'unworked_holiday'     => (float) ($row['unworked_holiday'] ?? 0),
+                'unworked_amount'      => $__e['unworked_amt'],
                 'legal_amount'         => $legal_amount,
                 'sunday_amount'        => $sunday_amount,
                 'special_amount'       => $special_amount,
@@ -11360,7 +11585,7 @@ class Action
             'late', 'under_time', 'absent', 'legal_holiday', 'sunday_duty', 'special_holiday',
             'nsd_amount',
             'sss_fund', 'jei_advances', 'jcc_advances', 'tax', 'other_deduction',
-            'adjustment', 'adjustment_remarks', 'net', 'excess_days',
+            'adjustment', 'adjustment_remarks', 'net', 'excess_days', 'unworked_holiday',
             'contribution', 'deduction', 'loan', 'refund',
         ];
         if (!in_array($field, $allowed_fields, true)) {
@@ -11482,6 +11707,160 @@ class Action
         } catch (mysqli_sql_exception $e) {
             return ['result' => false, 'message' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Fill `unworked_holiday` on a payroll that is ALREADY calculated, without
+     * recalculating it.
+     *
+     * A Recalculate would produce the figure too, but it rebuilds every row and
+     * drops what HR typed onto the sheet since (Overtime, No. of Days, Rest Day
+     * Duty, Basic Rate). This writes the one column and nothing else.
+     *
+     * The days come from calculate_payroll() itself — run in dry-run mode
+     * inside a transaction and rolled back, the same way preview_recalculate()
+     * does — so this can never disagree with what a fresh calculation gives.
+     * Only then, when $apply is set, each changed row gets the column, an audit
+     * line, its withholding tax recomputed and its net resynced. No other row
+     * is touched.
+     *
+     * Verified rows are final and are left alone; they are reported instead.
+     * CLI: migrations/2026_12_apply_unworked_holiday.php.
+     */
+    function apply_unworked_holiday($payrollId, $apply = false)
+    {
+        $id = (int) $payrollId;
+        if ($id <= 0) return ['result' => false, 'message' => 'Invalid payroll.'];
+        if (!$this->columnExists('payroll_items', 'unworked_holiday')) {
+            return ['result' => false, 'message' => 'Run migrations/2026_12_unworked_holiday.sql first.'];
+        }
+        $pay = $this->db->query("SELECT id, status, date_from, date_to FROM payroll WHERE id = $id")->fetch_assoc();
+        if (!$pay) return ['result' => false, 'message' => 'Payroll not found.'];
+        if ((int) $pay['status'] !== 1) {
+            return ['result' => false, 'message' => 'Only a calculated, unlocked payroll can be filled (this one has status ' . (int) $pay['status'] . ').'];
+        }
+
+        // The simulation below deletes and rebuilds the rows inside a
+        // transaction. A table that cannot roll back would make that real.
+        $eq = $this->db->query("SELECT table_name AS t, engine AS e FROM information_schema.tables
+                                 WHERE table_schema = DATABASE()
+                                   AND table_name IN ('payroll', 'payroll_items', 'payroll_logs', 'loan_history')");
+        while ($eq && $en = $eq->fetch_assoc()) {
+            if (strcasecmp((string) $en['e'], 'InnoDB') !== 0) {
+                return ['result' => false, 'message' => "Table {$en['t']} is {$en['e']}, not InnoDB — refusing to simulate on it."];
+            }
+        }
+
+        $current = [];   // employee_id => the row as it stands
+        $cq = $this->db->query("SELECT pi.id, pi.employee_id, pi.rate_type, pi.per_day, pi.unworked_holiday,
+                                       COALESCE(pi.review_status, 0) AS review_status,
+                                       CONCAT(e.lastname, ', ', e.firstname) AS name
+                                  FROM payroll_items pi
+                                  INNER JOIN employee e ON e.id = pi.employee_id
+                                 WHERE pi.payroll_id = $id
+                                 ORDER BY e.lastname, e.firstname");
+        while ($cq && $c = $cq->fetch_assoc()) $current[(int) $c['employee_id']] = $c;
+
+        // Row ids change if a rebuild survives, so this catches a rollback that did not hold.
+        $signature = function () use ($id) {
+            $s = $this->db->query("SELECT COUNT(*) AS n, COALESCE(MIN(id), 0) AS lo, COALESCE(MAX(id), 0) AS hi,
+                                          COALESCE(SUM(id), 0) AS s
+                                     FROM payroll_items WHERE payroll_id = $id")->fetch_assoc();
+            return implode(':', $s);
+        };
+        $before = $signature();
+
+        $savedPost = $_POST;
+        $fresh = [];
+        $this->db->begin_transaction();
+        try {
+            $_POST = ['id' => $id, 'type' => 'recalculate'];
+            $calc  = $this->calculate_payroll(true);
+            if (!empty($calc['result'])) {
+                $fq = $this->db->query("SELECT employee_id, unworked_holiday FROM payroll_items
+                                         WHERE payroll_id = $id AND COALESCE(review_status, 0) <> 1");
+                while ($fq && $f = $fq->fetch_assoc()) $fresh[(int) $f['employee_id']] = (float) $f['unworked_holiday'];
+            }
+        } catch (\Throwable $e) {
+            $this->db->rollback();
+            $_POST = $savedPost;
+            return ['result' => false, 'message' => 'Simulation failed: ' . $e->getMessage()];
+        }
+        // Always discard — the calculation was only run to read the figure.
+        $this->db->rollback();
+        $_POST = $savedPost;
+        $why = $this->unworkedHolidayLog;
+
+        if (empty($calc['result'])) {
+            return ['result' => false, 'message' => $calc['message'] ?? 'Could not simulate the calculation.'];
+        }
+        if ($signature() !== $before) {
+            return ['result' => false, 'message' => 'The simulation was not rolled back cleanly. Nothing further was written — check this payroll before doing anything else.'];
+        }
+
+        $rows = []; $notPaid = []; $verified = []; $total = 0.0;
+        foreach ($current as $eid => $c) {
+            if ($c['rate_type'] !== 'daily') continue;
+            $dates = $why[$eid] ?? [];
+            $old   = (float) $c['unworked_holiday'];
+            if ((int) $c['review_status'] === 1) {
+                $would = 0.0;
+                foreach ($dates as $d) if (!empty($d['paid'])) $would += 1.0;
+                if (abs($would - $old) > 0.0005) {
+                    $verified[] = ['employee_id' => $eid, 'name' => $c['name'], 'old' => $old, 'would' => $would];
+                }
+                continue;
+            }
+            if (!array_key_exists($eid, $fresh)) continue;   // no longer in the run — not this tool's call
+            $new = $fresh[$eid];
+            if (abs($new - $old) > 0.0005) {
+                $amount = round(($new - $old) * (float) $c['per_day'] * LEGAL_HOLIDAY_UNWORKED_RATE, 2);
+                $rows[] = ['item_id' => (int) $c['id'], 'employee_id' => $eid, 'name' => $c['name'],
+                           'old' => $old, 'new' => $new, 'per_day' => (float) $c['per_day'],
+                           'amount' => $amount, 'dates' => $dates];
+                $total += $amount;
+            }
+            foreach ($dates as $ymd => $d) {
+                if (!empty($d['paid']) || $d['why'] === 'worked the holiday') continue;
+                $notPaid[] = ['employee_id' => $eid, 'name' => $c['name'], 'holiday' => $ymd,
+                              'why' => $d['why'], 'basis' => $d['basis']];
+            }
+        }
+
+        $applied = false;
+        if ($apply && $rows) {
+            $changed = array_column($rows, 'item_id');
+            $others  = [];
+            foreach ($current as $c) {
+                if (!in_array((int) $c['id'], $changed, true)) $others[] = (int) $c['id'];
+            }
+            $this->db->begin_transaction();
+            try {
+                $st = $this->db->prepare("UPDATE payroll_items SET unworked_holiday = ?
+                                           WHERE id = ? AND payroll_id = ? AND COALESCE(review_status, 0) <> 1");
+                if (!$st) throw new Exception($this->db->error);
+                foreach ($rows as $r) {
+                    $st->bind_param('dii', $r['new'], $r['item_id'], $id);
+                    if (!$st->execute()) throw new Exception('Item ' . $r['item_id'] . ': ' . $st->error);
+                    $this->save_payroll_history($id, 4, [[
+                        'value' => $r['new'], 'field' => 'unworked_holiday', 'employee_id' => $r['employee_id'],
+                    ]]);
+                }
+                // Tax and net follow the new gross — on the changed rows only.
+                $this->compute_payroll_tax($id, $others);
+                foreach ($changed as $iid) $this->resync_item_net($iid);
+                $this->db->commit();
+                $applied = true;
+            } catch (\Throwable $e) {
+                $this->db->rollback();
+                return ['result' => false, 'message' => 'Nothing was written: ' . $e->getMessage()];
+            }
+            // Editing an unlocked row invalidates what that employee confirmed.
+            foreach ($changed as $iid) $this->void_signoff_for_item($iid);
+        }
+
+        return ['result' => true, 'applied' => $applied, 'rows' => $rows, 'not_paid' => $notPaid,
+                'verified' => $verified, 'total' => round($total, 2)];
     }
 
     function save_payroll_amount()
@@ -12290,7 +12669,7 @@ class Action
             $stmt->execute();
             $result = $stmt->get_result();
             $emp = $result->fetch_assoc();
-            $files_types = ['present' => 'No. of Days', 'per_day' => 'Basic Rate', 'allowance_amount' => 'Allowance', 'ot' => "Overtime", 'ot_rate' => "Overtime Rate", 'under_time' => "Undertime", "other_deduction" => "Other Deduction", 'late' => 'Late', 'absent' => 'Absent', 'legal_holiday' => 'Legal Holiday', 'sunday_duty' => "Rest Day Duty", "special_holiday" => 'Special Holiday', "sss_fund" => "SSS PROVIDENT FUND", "jei_advances" => "JEI ADVANCE", "jcc_advances" => "JCC ADVANCES", "tax" => "Tax", 'allowance_days' => "Allowance No. dys", 'adjustment' => "Adjustment", 'excess_days' => "Excess Days", 'adjustment_remarks' => "Adjustment Remarks", 'nsd_amount' => "Night Differential"];
+            $files_types = ['present' => 'No. of Days', 'per_day' => 'Basic Rate', 'allowance_amount' => 'Allowance', 'ot' => "Overtime", 'ot_rate' => "Overtime Rate", 'under_time' => "Undertime", "other_deduction" => "Other Deduction", 'late' => 'Late', 'absent' => 'Absent', 'legal_holiday' => 'Legal Holiday', 'sunday_duty' => "Rest Day Duty", "special_holiday" => 'Special Holiday', "sss_fund" => "SSS PROVIDENT FUND", "jei_advances" => "JEI ADVANCE", "jcc_advances" => "JCC ADVANCES", "tax" => "Tax", 'allowance_days' => "Allowance No. dys", 'adjustment' => "Adjustment", 'excess_days' => "Excess Days", 'unworked_holiday' => "Regular Holiday (unworked)", 'adjustment_remarks' => "Adjustment Remarks", 'nsd_amount' => "Night Differential"];
             $details = "Employee: " . $emp['lastname'] . ", " . $emp['firstname'] . " & Field: {$files_types[$field]} & Value: $value";
         }
 

@@ -246,7 +246,10 @@ function paysheet_build(mysqli $conn, int $payroll_id): array
             'name'   => strtoupper(trim($row['lastname'] . ', ' . $row['firstname'] . ' ' . ($row['middlename'] ?? ''))),
             'rate'   => $e['is_monthly'] ? (float) $row['basic_pay'] : (float) $row['per_day'],
             'basic'  => $e['subtotal'],
-            'otnd'   => $e['overtime'] + $e['nsd_amt'] + $e['legal_amt'] + $e['rest_amt'] + $e['special_amt'],
+            // Holiday pay sits here whether the holiday was worked (200% / 130%)
+            // or, for a regular holiday on the daily rate, not worked (100%).
+            'otnd'   => $e['overtime'] + $e['nsd_amt'] + $e['legal_amt'] + $e['rest_amt'] + $e['special_amt']
+                      + $e['unworked_amt'],
             'allow'  => $e['allowance'] + $otherEarn - $allowHazard - $allowMeal,
             'adj1'   => $hazard + $allowHazard,
             'adj2'   => $meal + $allowMeal,

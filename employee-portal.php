@@ -198,12 +198,14 @@ $portal_must_change = $portal_acct ? ((int)$portal_acct['must_change'] === 1) : 
 // employees shouldn't see draft/unfinished numbers before HR sends them for review.
 // Excess Day(s) feeds payroll_earnings(); selected only once the column exists.
 $xsCol = payroll_has_excess_days() ? 'pi.excess_days' : '0 AS excess_days';
+// Same for the unworked regular-holiday days (2026_12_unworked_holiday.sql).
+$uhCol = payroll_has_unworked_holiday() ? 'pi.unworked_holiday' : '0 AS unworked_holiday';
 $s2 = $conn->prepare("
     SELECT pi.id AS item_id, pi.net, pi.basic_pay, pi.present, pi.paid_leave, pi.per_day, pi.rate_type,
            pi.allowance_amount, pi.allowance_days, pi.absent, pi.late, pi.ot, pi.ot_rate,
            pi.deduction_amount, pi.other_deduction, pi.tax,
            pi.jei_advances, pi.jcc_advances, pi.sss_fund, pi.under_time,
-           pi.legal_holiday, pi.sunday_duty, pi.special_holiday, pi.holiday_separate, $xsCol,
+           pi.legal_holiday, pi.sunday_duty, pi.special_holiday, pi.holiday_separate, $xsCol, $uhCol,
            p.ref_no, p.date_from, p.date_to, p.id AS payroll_id, p.status AS payroll_status,
            r.status AS review_status, r.comment AS review_comment, r.reviewed_at AS review_reviewed_at,
            r.admin_reply AS review_admin_reply, r.resolved_at AS review_resolved_at
@@ -3169,6 +3171,9 @@ html, body { overscroll-behavior-y: contain; } /* let our own indicator handle t
                     <?php if ($lgl_amt > 0): ?>
                     <div class="ps-row"><span class="ps-lbl">Legal Holiday (<?= (float) $latest['legal_holiday'] ?>)</span><span class="ps-val earn">₱<?= n2($lgl_amt) ?></span></div>
                     <?php endif; ?>
+                    <?php $uh_l = (float) ($_pp['parts']['unworked_amt'] ?? 0); if ($uh_l > 0): ?>
+                    <div class="ps-row"><span class="ps-lbl">Regular Holiday, unworked (<?= nd($latest['unworked_holiday'] ?? 0) ?>)</span><span class="ps-val earn">₱<?= n2($uh_l) ?></span></div>
+                    <?php endif; ?>
                     <?php if ($sun_amt > 0): ?>
                     <div class="ps-row"><span class="ps-lbl">Rest Day Premium (<?= (float) $latest['sunday_duty'] ?> × 30%)</span><span class="ps-val earn">₱<?= n2($sun_amt) ?></span></div>
                     <?php endif; ?>
@@ -3334,6 +3339,7 @@ html, body { overscroll-behavior-y: contain; } /* let our own indicator handle t
                         'xs_days'    => nd($ps['excess_days'] ?? 0), 'xs_amt' => n2((float) ($_pp2['parts']['excess_amt'] ?? 0)),
                         'ot_hrs'     => nd($ps['ot']), 'ot_rate' => n2($ps['ot_rate']), 'ot_amt' => n2($ot2),
                         'lgl_days'   => nd($ps['legal_holiday']),   'lgl_amt' => n2($lgl2),
+                        'uh_days'    => nd($ps['unworked_holiday'] ?? 0), 'uh_amt' => n2((float) ($_pp2['parts']['unworked_amt'] ?? 0)),
                         'sun_days'   => (float) $ps['sunday_duty'],     'sun_amt' => n2($sun2),
                         'spc_days'   => nd($ps['special_holiday']), 'spc_amt' => n2($spc2),
                         'late_min'   => number_format($ps['late']), 'late_amt' => n2($la2),
@@ -6159,6 +6165,7 @@ function buildPayrollReviewBreakdown(d) {
         + (pos(d.xs_amt) ? eRow('Excess Day(s) (' + d.xs_days + ' × ₱' + d.per_day + ')', d.xs_amt) : '')
         + (pos(d.ot_amt) ? eRow('Overtime (' + d.ot_hrs + ' hrs × ₱' + d.ot_rate + ')', d.ot_amt) : '')
         + (pos(d.lgl_amt) ? eRow('Legal Holiday (' + d.lgl_days + ')', d.lgl_amt) : '')
+        + (pos(d.uh_amt) ? eRow('Regular Holiday, unworked (' + d.uh_days + ')', d.uh_amt) : '')
         + (pos(d.sun_amt) ? eRow((d.rate_type === 'monthly' || d.rate_type === 'fixed' ? 'Rest Day Duty (' + d.sun_days + ')' : 'Rest Day Premium (' + d.sun_days + ' \u00d7 30%)'), d.sun_amt) : '')
         + (pos(d.spc_amt) ? eRow('Special Holiday (' + d.spc_days + ')', d.spc_amt) : '')
         + (pos(d.late_amt) ? eRow('Late (' + d.late_min + ' min)', d.late_amt, true) : '')

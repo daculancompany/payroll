@@ -154,6 +154,7 @@ body { font-family:'Segoe UI',Calibri,Arial,sans-serif; font-size:10pt; color:#1
     $legal_amt        = $ps['legal_amt'];
     $sunday_amt       = $ps['sunday_amt'];
     $special_amt      = $ps['special_amt'];
+    $unworked_amt     = (float) ($ps['unworked_amt'] ?? 0);   // regular holiday NOT worked, 100%
     $contributions_list = $ps['contributions_list'];
     $deductions_list    = $ps['deductions_list'];
     $loans_list         = $ps['loans_list'];
@@ -216,11 +217,13 @@ body { font-family:'Segoe UI',Calibri,Arial,sans-serif; font-size:10pt; color:#1
     <?php if ($allowance_amount > 0): ?>
     <table class="item"><tr><td class="sub-lbl">Allowance (<?= $p['allowance_days'] ?>d × ₱<?= number_format($p['allowance_amount'],2) ?>)</td><td class="sub-amt">₱ <?= number_format($allowance_amount, 2) ?></td></tr></table>
     <?php endif; ?>
-    <?php if ($p['legal_holiday'] > 0 || $p['sunday_duty'] > 0 || $p['special_holiday'] > 0):
+    <?php if ($p['legal_holiday'] > 0 || $p['sunday_duty'] > 0 || $p['special_holiday'] > 0 || $unworked_amt > 0):
         $hol_rates = holiday_pay_rates($p); ?>
     <div class="grp-lbl">Holidays &amp; Extra</div>
     <?php if ($p['legal_holiday'] > 0): ?>
     <table class="item"><tr><td class="sub-lbl">Legal Holiday (<?= (float) $p['legal_holiday'] ?> day<?= $hol_rates['legal'] != 1 ? ' × ' . holiday_rate_label($hol_rates['legal']) : '' ?>)</td><td class="sub-amt">₱ <?= number_format($legal_amt, 2) ?></td></tr></table>
+    <?php endif; if ($unworked_amt > 0): ?>
+    <table class="item"><tr><td class="sub-lbl">Regular Holiday, unworked (<?= (float) ($p['unworked_holiday'] ?? 0) ?> day × <?= holiday_rate_label((float) ($ps['unworked_rate'] ?? 1)) ?>)</td><td class="sub-amt">₱ <?= number_format($unworked_amt, 2) ?></td></tr></table>
     <?php endif; if ($p['sunday_duty'] > 0): ?>
     <table class="item"><tr><td class="sub-lbl">Rest Day Duty (<?= $p['sunday_duty'] ?> day)</td><td class="sub-amt">₱ <?= number_format($sunday_amt, 2) ?></td></tr></table>
     <?php endif; if ($p['special_holiday'] > 0): ?>

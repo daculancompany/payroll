@@ -618,6 +618,7 @@ function refreshPayrollRows(payrollId) {
                     set('late_amount',       r.late_amount);
                     set('undertime_amount',  r.undertime_amount);
                     set('excess_amount',     r.excess_amount);
+                    set('unworked_amount',   r.unworked_amount);
                     set('gross',             r.gross);
                     set('total_deductions',  r.total_deductions);
                     set('net',               r.net);

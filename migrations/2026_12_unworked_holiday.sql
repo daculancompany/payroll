@@ -1,0 +1,18 @@
+-- Unworked regular holiday (daily-rate staff).
+--
+-- A REGULAR holiday is paid at 100% of the daily rate to a daily-rate employee
+-- who did not work it, when they were present or on leave with pay on their
+-- working day immediately before it (DOLE rule). Until now the only rule was
+-- "worked = paid, not worked = not paid", which is right for a special holiday
+-- only: on Bonifacio Day 2026 (Nov 30) eighty daily-rate employees who were
+-- not on duty were paid nothing for the day.
+--
+-- The column holds DAYS; payroll_earnings() prices them at
+-- unworked_holiday x per_day x 100% on their own line and adds them to gross.
+-- calculate_payroll fills it; HR can still type over it on the sheet.
+--
+-- Additive only: every existing row stays 0. Run on live BEFORE the code.
+-- For a payroll that was already calculated (and hand-edited), fill the column
+-- afterwards with migrations/2026_12_apply_unworked_holiday.php instead of
+-- recalculating.
+ALTER TABLE payroll_items ADD COLUMN unworked_holiday DECIMAL(6,3) NOT NULL DEFAULT 0;

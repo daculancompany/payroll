@@ -51,6 +51,9 @@ if (!function_exists('buildPayslip')) {
         $legal_amt        = $__e['legal_amt'];
         $sunday_amt       = $__e['rest_amt'];
         $special_amt      = $__e['special_amt'];
+        // Regular holiday NOT worked (daily rate, 100%) — its own line.
+        $unworked_amt     = $__e['unworked_amt'];
+        $unworked_rate    = $__e['unworked_rate'];
         $rate_type        = $p['rate_type'] ?? 'daily';
         $is_monthly       = $__e['is_monthly'];
         $total_basic_rate = $__e['is_monthly'] ? $p['basic_pay'] : $__e['basic'];
@@ -117,7 +120,7 @@ if (!function_exists('buildPayslip')) {
 
         return compact('ps_extras','ps_x_add','ps_x_less','p','gross','allowance_amount','total_basic_rate','absent_amount',
                        'overtime_amount','late_amount','undertime_amount',
-                       'legal_amt','sunday_amt','special_amt',
+                       'legal_amt','sunday_amt','special_amt','unworked_amt','unworked_rate',
                        'contributions_list','deductions_list','loans_list',
                        'total_cont','total_ded','total_loan',
                        'other','tax','jei','jcc','sss','total_all_ded',

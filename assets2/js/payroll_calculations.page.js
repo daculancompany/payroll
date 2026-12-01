@@ -94,7 +94,7 @@
             if (S.has === 'leave' && !(e.pleave > 0)) return false;
             if (S.has === 'ot' && !(e.ot_hrs > 0)) return false;
             if (S.has === 'nsd' && !(e.nsd_hrs > 0)) return false;
-            if (S.has === 'hol' && !(e.legal > 0 || e.spc > 0)) return false;
+            if (S.has === 'hol' && !(e.legal > 0 || e.spc > 0 || e.unworked > 0)) return false;
             if (S.has === 'rest' && !(e.rest > 0)) return false;
             if (S.rv !== '' && String(e.rv) !== S.rv) return false;
             // Employee sign-off: '1'/'2'/'0' by decision, 'm' = left a message
@@ -643,6 +643,14 @@
         var legalRate = e.legal_rate != null ? +e.legal_rate : 1;
         var spcRate   = e.spc_rate != null ? +e.spc_rate : 0.3;
         if (ed || e.legal_amt) h += earnRow('Legal Holiday Pay', fld(e, 'legal_holiday', e.legal) + ' day(s) × ' + fmt(e.per_day) + (legalRate !== 1 ? ' × ' + hPct(legalRate) : ''), e.legal_amt, false);
+        // Regular holiday NOT worked — daily rate, the plain day (100%), paid to
+        // staff who were present or on paid leave on their working day before
+        // it. Shown when there is an amount, or while editing a row that has
+        // the input (daily rows only), so HR can still type over the count.
+        var uhRate = e.unworked_rate != null ? +e.unworked_rate : 1;
+        if (e.unworked_amt > 0 || (ed && tIn(e, 'unworked_holiday'))) {
+            h += earnRow('Regular Holiday (unworked)', fld(e, 'unworked_holiday', days2(e.unworked || 0)) + ' day(s) × ' + fmt(e.per_day) + ' × ' + hPct(uhRate), e.unworked_amt || 0, false);
+        }
         // Rest-day pay is a PREMIUM for daily staff — the day itself is already
         // counted in Days on Duty above, so the line has to say "+30%" and show
         // the premium, not a full day's rate that was never added to gross.
@@ -2044,6 +2052,7 @@
             e.rest = pick(inp('sunday_duty'), e.rest);
             e.spc = pick(inp('special_holiday'), e.spc);
             e.excess = pick(inp('excess_days'), e.excess);
+            e.unworked = pick(inp('unworked_holiday'), e.unworked);
             e.sss_fund = pick(inp('sss_fund'), e.sss_fund);
             e.jei = pick(inp('jei_advances'), e.jei);
             e.jcc = pick(inp('jcc_advances'), e.jcc);
@@ -2072,6 +2081,7 @@
             e.late_amt = pick(cell('late_amount'), e.late_amt);
             e.ut_amt = pick(cell('undertime_amount'), e.ut_amt);
             e.excess_amt = pick(cell('excess_amount'), e.excess_amt);
+            e.unworked_amt = pick(cell('unworked_amount'), e.unworked_amt);
             var be = cell('total_basic_rate');
             if (be === null) be = cell('total_amount');
             if (be !== null) e.basic_earned = be;

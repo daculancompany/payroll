@@ -193,7 +193,8 @@ $ytd_taxable = 0;
 $ytdq = $conn->query("SELECT pi.present, pi.paid_leave, pi.basic_pay, pi.allowance_amount, pi.allowance_days,
         pi.absent, pi.per_day, pi.ot, pi.ot_rate, pi.late, pi.legal_holiday, pi.sunday_duty,
         pi.special_holiday, pi.rate_type, pi.day_hours, pi.adjustment, pi.holiday_separate,
-        " . (payroll_has_excess_days() ? 'pi.excess_days' : '0 AS excess_days') . "
+        " . (payroll_has_excess_days() ? 'pi.excess_days' : '0 AS excess_days') . ",
+        " . (payroll_has_unworked_holiday() ? 'pi.unworked_holiday' : '0 AS unworked_holiday') . "
     FROM payroll_items pi INNER JOIN payroll p ON p.id = pi.payroll_id
     WHERE pi.employee_id = $eid AND YEAR(p.date_from) = $yy AND p.date_to <= '$curTo'");
 if ($ytdq) while ($yr = $ytdq->fetch_assoc()) {
@@ -215,6 +216,8 @@ if ($ytdq) while ($yr = $ytdq->fetch_assoc()) {
         // year-to-date base reads the same as it did before the split.
         $yHolDays = (int)($yr['holiday_separate'] ?? 0) === 1
             ? (float)$yr['legal_holiday'] + (float)$yr['special_holiday'] : 0;
+        // A regular holiday NOT worked is a paid day too (daily rate, 100%).
+        $yHolDays += (float) ($yr['unworked_holiday'] ?? 0) * LEGAL_HOLIDAY_UNWORKED_RATE;
         $yGross = (($yr['present'] + (float)($yr['paid_leave'] ?? 0) + $yHolDays) * $yPerDay) + $yOt + $yAllow - $yLate;
     }
     $ytd_taxable += $yGross + (float)($yr['adjustment'] ?? 0);
@@ -806,10 +809,13 @@ body.has-toolbar { padding-top: 50px; }
     <?php // Holiday and rest-day premiums are part of gross on BOTH pay bases, so
     // both must be itemised — this block used to be gated on $is_monthly, which
     // left a daily employee's payslip showing a gross larger than the lines above it.
-    if ($payroll['legal_holiday'] > 0 || $payroll['sunday_duty'] > 0 || $payroll['special_holiday'] > 0): ?>
+    if ($payroll['legal_holiday'] > 0 || $payroll['sunday_duty'] > 0 || $payroll['special_holiday'] > 0 || ($__e['unworked_amt'] ?? 0) > 0): ?>
     <div class="grp-lbl">Holidays &amp; Extra</div>
     <?php if ($payroll['legal_holiday'] > 0): ?>
     <table class="item"><tr><td class="sub-lbl">Legal Holiday (<?= (float) $payroll['legal_holiday'] ?> day<?= $payroll['legal_holiday'] > 1 ? 's' : '' ?><?= $__e['legal_rate'] != 1 ? ' × ' . holiday_rate_label($__e['legal_rate']) : '' ?>)</td><td class="sub-amt">₱ <?= number_format($legal_holiday_amt, 2) ?></td></tr></table>
+    <?php endif; if (($__e['unworked_amt'] ?? 0) > 0):
+    // A regular holiday the employee did NOT work, paid at the plain daily rate. ?>
+    <table class="item"><tr><td class="sub-lbl">Regular Holiday, unworked (<?= (float) $payroll['unworked_holiday'] ?> day<?= $payroll['unworked_holiday'] > 1 ? 's' : '' ?> × <?= holiday_rate_label($__e['unworked_rate']) ?>)</td><td class="sub-amt">₱ <?= number_format($__e['unworked_amt'], 2) ?></td></tr></table>
     <?php endif; if ($payroll['sunday_duty'] > 0): ?>
     <?php // Daily staff already have the rest day inside Days Present, so what is
     // added here is the +30% premium — the label has to say so or the figure

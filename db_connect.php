@@ -1150,6 +1150,11 @@ if (!function_exists('special_holiday_premium')) {
 // payroll can never restate it.
 if (!defined('SPECIAL_HOLIDAY_FULL_RATE')) define('SPECIAL_HOLIDAY_FULL_RATE', 1.30);
 if (!defined('LEGAL_HOLIDAY_FULL_RATE'))   define('LEGAL_HOLIDAY_FULL_RATE', 2.00);
+// A REGULAR holiday the employee did NOT work: the plain day, on its own line
+// (payroll_items.unworked_holiday — who is entitled is decided at calculation,
+// see includes/unworked_holiday.php). Daily rate only; a monthly salary already
+// covers the day. Special holidays have no such line: no work, no pay.
+if (!defined('LEGAL_HOLIDAY_UNWORKED_RATE')) define('LEGAL_HOLIDAY_UNWORKED_RATE', 1.00);
 if (!function_exists('holiday_pay_rates')) {
     function holiday_pay_rates($row): array
     {
@@ -1705,6 +1710,33 @@ if (!function_exists('sql_excess_pay')) {
     }
 }
 
+// Unworked regular holiday (migrations/2026_12_unworked_holiday.sql): days a
+// daily-rate employee is paid at 100% for a regular holiday they did not work.
+// Same column check as Excess Day(s), for the same reason — every SQL gross
+// keeps working on a database where the migration has not run yet.
+if (!function_exists('payroll_has_unworked_holiday')) {
+    function payroll_has_unworked_holiday(): bool
+    {
+        static $has = null;
+        if ($has !== null) return $has;
+        global $conn;
+        $has = false;
+        if ($conn instanceof mysqli) {
+            $r = $conn->query("SHOW COLUMNS FROM payroll_items LIKE 'unworked_holiday'");
+            $has = $r && $r->num_rows > 0;
+        }
+        return $has;
+    }
+}
+if (!function_exists('sql_unworked_holiday_pay')) {
+    function sql_unworked_holiday_pay(string $a = 'pi'): string
+    {
+        return payroll_has_unworked_holiday()
+            ? "($a.unworked_holiday * $a.per_day * " . (float) LEGAL_HOLIDAY_UNWORKED_RATE . ")"
+            : '0';
+    }
+}
+
 if (!function_exists('sql_gross')) {
     function sql_gross(string $a = 'pi'): string
     {
@@ -1714,6 +1746,7 @@ if (!function_exists('sql_gross')) {
         $holiday = sql_holiday_pay($a);
         $moved   = sql_holiday_basic_moved($a);
         $excess  = sql_excess_pay($a);
+        $unworked = sql_unworked_holiday_pay($a);
 
         return "(
             CASE WHEN $monthly
@@ -1730,6 +1763,7 @@ if (!function_exists('sql_gross')) {
               END
             + COALESCE($a.nsd_amount, 0)
             + $excess
+            + $unworked
             - ($a.late * $pm)
             - ($a.under_time * $pm)
         )";
@@ -1760,9 +1794,11 @@ if (!function_exists('sql_gross')) {
 //     130%, and the day leaves basic: out of `present` on the daily basis, off
 //     the half-month share on the monthly one (`holiday_basic` below). Same
 //     gross; basic is regular days only.
-// Only days actually worked carry a count (calculate_payroll fills them from
-// the holiday calendar), so an unworked holiday adds nothing here: monthly staff
-// keep their salary, daily staff are paid nothing for it.
+// Only days actually worked carry a count on those two lines (calculate_payroll
+// fills them from the holiday calendar). An UNWORKED holiday is separate:
+// monthly staff keep their salary either way; daily staff are paid nothing for
+// a special holiday, and 100% for a regular one they are entitled to
+// (`unworked_holiday`, LEGAL_HOLIDAY_UNWORKED_RATE).
 //
 // This used to be a documented gap — the daily branch computed both amounts and
 // then dropped them from gross, so a daily employee who worked a holiday was
@@ -1790,6 +1826,9 @@ if (!function_exists('payroll_earnings')) {
         $nsd_amt     = (float) ($row['nsd_amount'] ?? 0);
         // Excess Day(s), typed by HR on monthly rows: whole days at the daily rate.
         $excess_amt  = (float) ($row['excess_days'] ?? 0) * $perDay;
+        // Regular holiday NOT worked, daily rate: the plain day. calculate_payroll
+        // writes the days only for staff who are entitled, so this just prices them.
+        $unworked_amt = (float) ($row['unworked_holiday'] ?? 0) * $perDay * LEGAL_HOLIDAY_UNWORKED_RATE;
         // Rest day: a premium on the daily basis (the day is already inside
         // `present`), a whole extra day on the monthly basis as it always was.
         $rest_amt    = $is_monthly
@@ -1826,6 +1865,7 @@ if (!function_exists('payroll_earnings')) {
         }
         $gross = $subtotal + $allowance + $overtime
                + $legal_amt + $rest_amt + $special_amt + $nsd_amt + $excess_amt
+               + $unworked_amt
                - $late_amt - $under_amt;
 
         return [
@@ -1844,6 +1884,8 @@ if (!function_exists('payroll_earnings')) {
             'special_amt' => $special_amt,
             'nsd_amt'    => $nsd_amt,
             'excess_amt' => $excess_amt,
+            'unworked_amt'  => $unworked_amt,
+            'unworked_rate' => LEGAL_HOLIDAY_UNWORKED_RATE,
             'gross'      => $gross,
             // Holiday multipliers this item was paid at, for payslip labels.
             'holiday_separate' => $hol_rates['separate'],

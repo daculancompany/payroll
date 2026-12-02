@@ -3158,9 +3158,10 @@ html, body { overscroll-behavior-y: contain; } /* let our own indicator handle t
                     <?php if ($abs_amt > 0): ?>
                     <div class="ps-row"><span class="ps-lbl">Absent (<?= n2($latest['absent']) ?> day<?= $latest['absent']>1?'s':'' ?>)</span><span class="ps-val ded">−₱<?= n2($abs_amt) ?></span></div>
                     <?php endif; ?>
-                    <?php if ($hol_moved > 0): ?>
+                    <?php // Hidden 2026-12-02 at HR's request (same as view_payslip.php).
+                    /* if ($hol_moved > 0): ?>
                     <div class="ps-row"><span class="ps-lbl">Holiday day(s) — paid under Holiday</span><span class="ps-val ded">−₱<?= n2($hol_moved) ?></span></div>
-                    <?php endif; ?>
+                    <?php endif; */ ?>
                     <div class="ps-row"><span class="ps-lbl" style="font-weight:700;">Sub-Total</span><span class="ps-val earn" style="font-weight:800;">₱<?= n2($sub_tot) ?></span></div>
                     <?php $xs_l = (float) ($_pp['parts']['excess_amt'] ?? 0); if ($xs_l > 0): ?>
                     <div class="ps-row"><span class="ps-lbl">Excess Day(s) (<?= nd($latest['excess_days'] ?? 0) ?> × ₱<?= n2($latest['per_day']) ?>)</span><span class="ps-val earn">₱<?= n2($xs_l) ?></span></div>
@@ -6159,7 +6160,8 @@ function buildPayrollReviewBreakdown(d) {
         + (pos(d.pleave_amt) ? eRow('Paid Leave (' + d.pleave_days + ' day(s) × ₱' + d.per_day + ')', d.pleave_amt) : '')
         + (pos(d.allow_amt) ? eRow('Allowance (' + d.allow_days + 'd × ₱' + d.allow_rate + ')', d.allow_amt) : '')
         + (pos(d.absent_amt) ? eRow('Absent', d.absent_amt, true) : '')
-        + (pos(d.hol_moved) ? eRow('Holiday day(s) — paid under Holiday', d.hol_moved, true) : '')
+        // Hidden 2026-12-02 at HR's request (same as view_payslip.php).
+        // + (pos(d.hol_moved) ? eRow('Holiday day(s) — paid under Holiday', d.hol_moved, true) : '')
         + '<div class="ps-row"><span class="ps-lbl" style="font-weight:700;">Sub-Total</span>'
         + '<span class="ps-val earn" style="font-weight:800;">₱' + d.subtotal + '</span></div>'
         + (pos(d.xs_amt) ? eRow('Excess Day(s) (' + d.xs_days + ' × ₱' + d.per_day + ')', d.xs_amt) : '')
